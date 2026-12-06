@@ -21,6 +21,10 @@ const usage = `Operator CLI (local only):
   npm run cli -- <db> profile-plan <run-id> <web|api|cli> <plan.json>
   npm run cli -- <db> preview-profile <web|api|cli> <plan.json>
   npm run cli -- <db> pin-reviewer <run-id> <public-key.pem>
+  npm run cli -- <db> pin-release-approver <run-id> <public-key.pem>
+  npm run cli -- <db> register-release <run-id> <manifest.json>
+  npm run cli -- <db> release-status <run-id>
+  npm run cli -- <db> release-approval <run-id> <signed-approval.json>
   npm run cli -- <db> challenge <run-id>
   npm run cli -- <db> status <run-id>
   npm run cli -- <db> transition <run-id> <active|review|blocked|cancelled|completed>
@@ -47,7 +51,7 @@ const usage = `Operator CLI (local only):
 function main(argv: string[]) {
   const [db, command, ...args] = argv;
   if (!db || !command || db === '--help') { console.log(usage); return; }
-  const argc: Record<string, number> = { create: 1, plan: 2, 'profile-plan': 3, 'preview-profile': 2, 'pin-reviewer': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1, 'record-discovery': 2, discovery: 1, 'approve-metadata': 3, 'inspect-workspace': 3, 'register-workspace': 4, 'workspace-status': 1, 'assess-isolation': 1, progress: 1, task: 3, 'complete-task': 3, context: 2, 'reserve-cost': 2, 'settle-usage': 2, usage: 1, benchmark: 1, 'recommend-model': 2 };
+  const argc: Record<string, number> = { create: 1, plan: 2, 'profile-plan': 3, 'preview-profile': 2, 'pin-reviewer': 2, 'pin-release-approver': 2, 'register-release': 2, 'release-status': 1, 'release-approval': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1, 'record-discovery': 2, discovery: 1, 'approve-metadata': 3, 'inspect-workspace': 3, 'register-workspace': 4, 'workspace-status': 1, 'assess-isolation': 1, progress: 1, task: 3, 'complete-task': 3, context: 2, 'reserve-cost': 2, 'settle-usage': 2, usage: 1, benchmark: 1, 'recommend-model': 2 };
   if (!Object.hasOwn(argc, command) || args.length !== argc[command]) throw new Error(usage);
   if (command === 'discover') { console.log(JSON.stringify(discoveryReport(jsonFile(args[0])), null, 2)); return; }
   if (command === 'inspect-workspace') { console.log(JSON.stringify(inspectWorkspace(args[0], args[1], jsonFile(args[2])), null, 2)); return; }
@@ -64,6 +68,12 @@ function main(argv: string[]) {
       case 'pin-reviewer':
         if (!statSync(args[1]).isFile() || statSync(args[1]).size > 2048) throw new Error('Invalid key file');
         store.pinReviewer(args[0], readFileSync(args[1], 'utf8')); result = { pinned: true }; break;
+      case 'pin-release-approver':
+        if (!statSync(args[1]).isFile() || statSync(args[1]).size > 2048) throw new Error('Invalid key file');
+        store.pinReleaseApprover(args[0], readFileSync(args[1], 'utf8')); result = { pinned: true }; break;
+      case 'register-release': result = store.registerRelease(args[0], jsonFile(args[1])); break;
+      case 'release-status': result = store.releaseStatus(args[0]); break;
+      case 'release-approval': result = store.recordReleaseApproval(args[0], jsonFile(args[1])); break;
       case 'challenge': result = store.reviewChallenge(args[0]); break;
       case 'status': result = store.read(args[0]); break;
       case 'progress': result = store.taskProgress(args[0]); break;

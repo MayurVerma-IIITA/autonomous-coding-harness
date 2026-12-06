@@ -6,6 +6,7 @@ import { discoveryReport } from './discovery.ts';
 import { inspectWorkspace } from './workspace.ts';
 import { profilePlan } from './profiles.ts';
 import { validateUsage } from './usage.ts';
+import { releaseManifest, verifyReleaseApproval } from './release.ts';
 
 export type Limits = Readonly<{ maxCostMicros: number; maxAttempts: number; maxDurationMs: number }>;
 export type Status = 'planned' | 'active' | 'review' | 'completed' | 'blocked' | 'cancelled';
@@ -63,7 +64,9 @@ export class RunStore {
       CREATE TABLE IF NOT EXISTS workspace_registrations (run_id TEXT PRIMARY KEY REFERENCES runs(id), parent TEXT NOT NULL, child TEXT NOT NULL, inspection TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS task_states (run_id TEXT NOT NULL REFERENCES runs(id), task_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','in-progress','completed','blocked')), PRIMARY KEY(run_id,task_id));
       CREATE TABLE IF NOT EXISTS task_attempts (run_id TEXT NOT NULL, task_id TEXT NOT NULL, count INTEGER NOT NULL CHECK(count>=0), PRIMARY KEY(run_id,task_id), FOREIGN KEY(run_id,task_id) REFERENCES task_states(run_id,task_id));
-      CREATE TABLE IF NOT EXISTS task_evidence (run_id TEXT NOT NULL, task_id TEXT NOT NULL, revision TEXT NOT NULL, artifact_digest TEXT NOT NULL, PRIMARY KEY(run_id,task_id), FOREIGN KEY(run_id,task_id) REFERENCES task_states(run_id,task_id));`);
+      CREATE TABLE IF NOT EXISTS task_evidence (run_id TEXT NOT NULL, task_id TEXT NOT NULL, revision TEXT NOT NULL, artifact_digest TEXT NOT NULL, PRIMARY KEY(run_id,task_id), FOREIGN KEY(run_id,task_id) REFERENCES task_states(run_id,task_id));
+      CREATE TABLE IF NOT EXISTS release_approvers (run_id TEXT PRIMARY KEY REFERENCES runs(id), public_key TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS release_candidates (run_id TEXT PRIMARY KEY REFERENCES runs(id), manifest TEXT NOT NULL, fingerprint TEXT NOT NULL, approval TEXT);`);
   }
   private tx<T>(fn: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
@@ -254,8 +257,58 @@ export class RunStore {
     const key = normalizeReviewerKey(pem);
     this.tx(() => {
       if (this.read(id).status !== 'planned') throw new Error('Reviewer must be pinned before activation');
+      const release = this.db.prepare('SELECT public_key FROM release_approvers WHERE run_id=?').get(id);
+      if (release?.public_key === key) throw new Error('Release approver must have a separate key');
       this.db.prepare('INSERT INTO reviewer_keys VALUES(?,?)').run(id, key);
       this.event(id, 'reviewer-pinned', {});
+    });
+  }
+  pinReleaseApprover(id: string, pem: string) {
+    const key = normalizeReviewerKey(pem);
+    this.tx(() => {
+      if (this.read(id).status !== 'planned') throw new Error('Release approver must be pinned before activation');
+      const reviewer = this.db.prepare('SELECT public_key FROM reviewer_keys WHERE run_id=?').get(id);
+      if (reviewer?.public_key === key) throw new Error('Release approver must have a separate key');
+      this.db.prepare('INSERT INTO release_approvers VALUES(?,?)').run(id, key);
+      this.event(id, 'release-approver-pinned', {});
+    });
+  }
+  private releaseApprover(id: string): string {
+    const row = this.db.prepare('SELECT public_key FROM release_approvers WHERE run_id=?').get(id);
+    if (!row) throw new Error('Release approver key required');
+    return String(row.public_key);
+  }
+  registerRelease(id: string, input: unknown) {
+    return this.tx(() => {
+      if (this.read(id).status !== 'completed') throw new Error('Completed run required');
+      this.releaseApprover(id);
+      const review = this.db.prepare('SELECT * FROM review_sessions WHERE run_id=?').get(id);
+      if (!review?.bundle) throw new Error('Passing review required');
+      const bundle = JSON.parse(String(review.bundle));
+      if (!verifyReview(this.plan(id), id, String(review.nonce), this.reviewerKey(id), bundle).passed) throw new Error('Passing review required');
+      const candidate = releaseManifest(input, JSON.parse(bundle.payload).revision);
+      this.db.prepare('INSERT INTO release_candidates(run_id,manifest,fingerprint) VALUES(?,?,?)').run(id, JSON.stringify(candidate.manifest), candidate.fingerprint);
+      this.event(id, 'release-candidate-recorded', { fingerprint: candidate.fingerprint });
+      return this.releaseStatus(id);
+    });
+  }
+  releaseStatus(id: string) {
+    this.read(id);
+    const row = this.db.prepare('SELECT * FROM release_candidates WHERE run_id=?').get(id);
+    if (!row) throw new Error('No release candidate');
+    const manifest = JSON.parse(String(row.manifest));
+    if (releaseManifest(manifest, manifest.revision).fingerprint !== row.fingerprint) throw new Error('Release manifest fingerprint mismatch');
+    const decision = row.approval ? verifyReleaseApproval(JSON.parse(String(row.approval)), this.releaseApprover(id), id, String(row.fingerprint)) : null;
+    return { runId: id, manifest, fingerprint: String(row.fingerprint), decision, deploymentPerformed: false as const, executionEnabled: false as const };
+  }
+  recordReleaseApproval(id: string, bundle: unknown) {
+    return this.tx(() => {
+      const candidate = this.releaseStatus(id);
+      if (candidate.decision !== null) throw new Error('Release decision already recorded');
+      const decision = verifyReleaseApproval(bundle, this.releaseApprover(id), id, candidate.fingerprint);
+      this.db.prepare('UPDATE release_candidates SET approval=? WHERE run_id=?').run(JSON.stringify(bundle), id);
+      this.event(id, 'release-decision-recorded', { fingerprint: candidate.fingerprint, decision });
+      return this.releaseStatus(id);
     });
   }
   private reviewerKey(id: string): string {
