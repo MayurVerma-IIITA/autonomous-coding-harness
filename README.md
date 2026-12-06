@@ -1,0 +1,29 @@
+# Autonomous Coding Harness — Phase 1 foundation
+
+This prototype implements deterministic local state, validated limits, transactional budget reservations, an event log, guarded lifecycle transitions and a pure default-deny permission decision. It deliberately has no model provider, arbitrary command execution, network tool implementation, deployment authority or autonomous security testing.
+
+## Run
+
+Requires Node.js 24 or later. From this folder, run `npm test` (no external dependencies). The built-in TypeScript runtime strips types; a full TypeScript compiler check and pinned dependency/toolchain configuration remain to be added. Node's SQLite support must be available.
+
+## Financial accounting
+
+Costs are integer micro-units of the configured currency. Reserve the maximum charge before an operation; settle once after the actual cost is known. A reservation above remaining budget is denied. Outstanding reservations survive restart and must be reconciled before completion. A provider adapter must enforce request limits and reconcile costs before production use; this local ledger alone cannot control remote billing.
+
+## Planning and evidence checkpoint
+
+`src/planning.ts` validates structured requirements and proposed task dependencies, checks mandatory requirement traceability, detects cycles, reports review-ready tasks, binds evidence to a plan fingerprint and revision, and rejects missing, stale, malformed or duplicate evidence. It does not execute tasks. Runs require an attached plan and pinned reviewer public key before activation. Completion requires a passing Ed25519-signed review with SHA-256-verified artifact bytes. Each review session has a new nonce; resuming active work invalidates the previous review and prevents its replay in the next review session. The signature authenticates the review under the pinned key; the reviewer still determines whether the evidence is truthful, relevant, and corresponds to the actual revision. The CLI and SQLite database must remain under trusted operator control; do not expose them to automated model/tool callers. Private keys must be kept separately from this harness.
+
+## CLI
+
+Run `npm run cli -- --help` for commands. Create a run using a JSON configuration with `maxCostMicros`, `maxAttempts` and `maxDurationMs`; attach the reviewed plan with `plan`; pin the independently obtained Ed25519 SPKI PEM public key using `pin-reviewer`. Use `transition` to progress through active and review. Retrieve the challenge with `challenge`, and submit a signed bundle using `review`. Inspect `status` and `events` to review saved state.
+
+The review bundle contains exactly `payload` (a UTF-8 JSON string) and `signature` (lowercase hex encoding of its detached Ed25519 signature). Its signed body contains exactly `runId`, `nonce`, `planFingerprint` (from the challenge), `revision` (the independently verified 40- or 64-character lowercase Git hash), and `artifacts` (an array with `requirementId`, `result`, `artifactBase64`, and `artifactDigest` for each reviewed artifact). The artifact digest is the lowercase SHA-256 of the decoded bytes. Signing occurs on the independent reviewer's trusted system after examining the corresponding artifacts. The importer checks signature and supplied bytes, not the semantic truth of the test results. Sensitive artifacts must not be included; signed payloads are stored in SQLite. Earlier unsigned reviews cannot satisfy the new completion gate. Use fresh runs for the new checkpoint.
+
+## Phase 2 advisory discovery
+
+Before implementation, an operator can export or assemble an integration catalog snapshot and run `npm run cli -- :memory: discover examples/catalog-snapshot.json`. The example contains fictional metadata, not an installed MCP. `src/discovery.ts` checks exact schemas, relevance to declared development needs, read-only access labels, and matching approval fingerprints. Changes to catalog metadata invalidate the prior match. The report explicitly marks whether a candidate needs review, matches previously reviewed metadata, or is unsuitable. Missing categories indicate where a manual fallback may be useful. It does not connect to external systems, grant permissions, verify remote identity, install plugins, or run tools; all approval data is supplied by the trusted local operator. A documentation URL is a reference only and is never fetched. Do not include secrets or execution parameters in catalog snapshots.
+
+## Next phase
+
+Add project-specific evidence collection, access controls protecting the state database, reviewer key lifecycle and independent evidence retention. Validate an execution environment and approved tool integration before adding external operations. No production-readiness claim is made for this prototype.
