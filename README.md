@@ -69,6 +69,10 @@ Use `complete-task <run-id> <task-id> <evidence.json>` with exactly `revision`, 
 
 `benchmark <paired-results.json>` compares operator-supplied matched tasks in a single `currency`. Each pair has `taskId`, `criteriaFingerprint`, `baseline` and `optimized`; both outcomes have `passed` and `costMicros`. It retains failed-task costs and reports regressions. The proposed 30% median savings target is met only with at least 20 comparable successful pairs and no regressions. Results depend on truthful, quality-matched inputs; synthetic fixtures are not production benchmark results.
 
+## Advisory model selection
+
+`recommend-model <run-id> <model-catalog.json>` compares operator-supplied model metadata against the active run's remaining cost budget. The input has `kind` (`documentation`, `routine-feature`, `architecture`, `independent-review`), `complexity` (`low`, `medium`, `high`), `inputTokens`, `outputTokens`, and `catalog`. Each catalog entry supplies an `id`, `tier` (`economy`, `standard`, `advanced`), `approved` flag, `contextTokens`, `maxOutputTokens`, `inputMicrosPerMillion` and `outputMicrosPerMillion` in the same currency as the run ledger. The selector ranks eligible models by estimated cost, never downgrades the declared minimum quality tier, and returns no recommendation if the approved options cannot meet capacity or budget. Rates, tiers, approval labels and token estimates require independent operator verification. The calculation excludes assumed cache discounts and is not a provider quote or reservation. No provider is contacted and the output never executes a task. Existing mandatory review gates remain unchanged.
+
 ## Next phase
 
 Add project-specific evidence collection, access controls protecting the state database, reviewer key lifecycle and independent evidence retention. Validate an execution environment and approved tool integration before adding external operations. No production-readiness claim is made for this prototype.

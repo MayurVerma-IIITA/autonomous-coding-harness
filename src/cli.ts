@@ -7,6 +7,7 @@ import { assessIsolation } from './isolation.ts';
 import { profilePlan } from './profiles.ts';
 import { buildContextPacket } from './context.ts';
 import { compareBenchmark } from './usage.ts';
+import { recommendModel } from './routing.ts';
 
 function jsonFile(path: string) {
   const s = statSync(path);
@@ -39,13 +40,14 @@ const usage = `Operator CLI (local only):
   npm run cli -- <db> settle-usage <reservation-id> <usage.json>
   npm run cli -- <db> usage <run-id>
   npm run cli -- <db> benchmark <paired-results.json>  (no database access)
+  npm run cli -- <db> recommend-model <run-id> <model-catalog.json>
   npm run cli -- <db> assess-isolation <assessment.json>  (no database access)
   npm run cli -- <db> events <run-id>`;
 
 function main(argv: string[]) {
   const [db, command, ...args] = argv;
   if (!db || !command || db === '--help') { console.log(usage); return; }
-  const argc: Record<string, number> = { create: 1, plan: 2, 'profile-plan': 3, 'preview-profile': 2, 'pin-reviewer': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1, 'record-discovery': 2, discovery: 1, 'approve-metadata': 3, 'inspect-workspace': 3, 'register-workspace': 4, 'workspace-status': 1, 'assess-isolation': 1, progress: 1, task: 3, 'complete-task': 3, context: 2, 'reserve-cost': 2, 'settle-usage': 2, usage: 1, benchmark: 1 };
+  const argc: Record<string, number> = { create: 1, plan: 2, 'profile-plan': 3, 'preview-profile': 2, 'pin-reviewer': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1, 'record-discovery': 2, discovery: 1, 'approve-metadata': 3, 'inspect-workspace': 3, 'register-workspace': 4, 'workspace-status': 1, 'assess-isolation': 1, progress: 1, task: 3, 'complete-task': 3, context: 2, 'reserve-cost': 2, 'settle-usage': 2, usage: 1, benchmark: 1, 'recommend-model': 2 };
   if (!Object.hasOwn(argc, command) || args.length !== argc[command]) throw new Error(usage);
   if (command === 'discover') { console.log(JSON.stringify(discoveryReport(jsonFile(args[0])), null, 2)); return; }
   if (command === 'inspect-workspace') { console.log(JSON.stringify(inspectWorkspace(args[0], args[1], jsonFile(args[2])), null, 2)); return; }
@@ -71,6 +73,11 @@ function main(argv: string[]) {
         result = { reservationId: store.reserve(args[0], Number(args[1])) }; break;
       case 'settle-usage': result = store.settleUsage(args[0], jsonFile(args[1])); break;
       case 'usage': result = store.usageSummary(args[0]); break;
+      case 'recommend-model': {
+        const run = store.read(args[0]);
+        if (run.status !== 'active') throw new Error('Run not active');
+        result = recommendModel(jsonFile(args[1]), run.limits.maxCostMicros - run.spent - run.reserved); break;
+      }
       case 'task':
         if (!['start','block','reopen'].includes(args[2])) throw new Error('Invalid task action');
         result = store.updateTask(args[0], args[1], args[2] as TaskAction); break;
