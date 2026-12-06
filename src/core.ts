@@ -1,0 +1,157 @@
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { validatePlan } from './planning.ts';
+import { normalizeReviewerKey, verifyReview } from './review.ts';
+
+export type Limits = Readonly<{ maxCostMicros: number; maxAttempts: number; maxDurationMs: number }>;
+export type Status = 'planned' | 'active' | 'review' | 'completed' | 'blocked' | 'cancelled';
+export type Capability = 'read-project' | 'write-project' | 'run-tests' | 'release-production';
+type Run = { id: string; status: Status; spent: number; reserved: number; attempts: number; created: number; limits: Limits };
+
+function positive(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) throw new Error(`Invalid ${label}`);
+  return value;
+}
+
+export function validateLimits(value: unknown): Limits {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid limits');
+  const v = value as Record<string, unknown>;
+  const keys = ['maxCostMicros', 'maxAttempts', 'maxDurationMs'];
+  if (Object.keys(v).some(k => !keys.includes(k))) throw new Error('Unknown limit');
+  return Object.freeze({ maxCostMicros: positive(v.maxCostMicros, 'cost'), maxAttempts: positive(v.maxAttempts, 'attempts'), maxDurationMs: positive(v.maxDurationMs, 'duration') });
+}
+
+const transitions: Record<Status, readonly Status[]> = {
+  planned: ['active', 'blocked', 'cancelled'], active: ['review', 'blocked', 'cancelled'],
+  review: ['active', 'completed', 'blocked', 'cancelled'], completed: [], blocked: [], cancelled: [],
+};
+
+/** Pure policy decision; actual execution isolation is a later phase. */
+export function permits(grants: readonly string[], action: Capability): boolean {
+  return action !== 'release-production' && ['read-project', 'write-project', 'run-tests'].includes(action) && grants.includes(action);
+}
+
+export class RunStore {
+  private db: DatabaseSync;
+  constructor(path: string) {
+    this.db = new DatabaseSync(path);
+    this.db.exec(`PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, spent INTEGER NOT NULL, reserved INTEGER NOT NULL, attempts INTEGER NOT NULL, created INTEGER NOT NULL, limits TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), kind TEXT NOT NULL, payload TEXT NOT NULL, time INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), amount INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS plans (run_id TEXT PRIMARY KEY REFERENCES runs(id), body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS reviews (run_id TEXT PRIMARY KEY REFERENCES runs(id), revision TEXT NOT NULL, evidence TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS reviewer_keys (run_id TEXT PRIMARY KEY REFERENCES runs(id), public_key TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS review_sessions (run_id TEXT PRIMARY KEY REFERENCES runs(id), nonce TEXT NOT NULL, bundle TEXT);`);
+  }
+  private tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try { const result = fn(); this.db.exec('COMMIT'); return result; }
+    catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
+  private event(id: string, kind: string, payload: unknown) {
+    this.db.prepare('INSERT INTO events(run_id,kind,payload,time) VALUES(?,?,?,?)').run(id, kind, JSON.stringify(payload), Date.now());
+  }
+  create(input: unknown): string {
+    const limits = validateLimits(input), id = randomUUID();
+    return this.tx(() => {
+      this.db.prepare('INSERT INTO runs VALUES(?,?,?,?,?,?,?)').run(id, 'planned', 0, 0, 0, Date.now(), JSON.stringify(limits));
+      this.event(id, 'created', limits); return id;
+    });
+  }
+  read(id: string): Run {
+    const row = this.db.prepare('SELECT * FROM runs WHERE id=?').get(id);
+    if (!row) throw new Error('Run not found');
+    return { ...row, limits: validateLimits(JSON.parse(String(row.limits))) } as Run;
+  }
+  transition(id: string, next: Status) {
+    this.tx(() => {
+      const run = this.read(id);
+      if (!transitions[run.status].includes(next)) throw new Error('Illegal transition');
+      if (next === 'completed') {
+        if (run.reserved !== 0) throw new Error('Unsettled reservations');
+        const review = this.db.prepare('SELECT * FROM review_sessions WHERE run_id=?').get(id);
+        if (!review?.bundle || !verifyReview(this.plan(id), id, String(review.nonce), this.reviewerKey(id), JSON.parse(String(review.bundle))).passed) throw new Error('Passing review required');
+      }
+      if (next === 'active') {
+        this.plan(id);
+        this.reviewerKey(id);
+        this.db.prepare('DELETE FROM reviews WHERE run_id=?').run(id);
+        this.db.prepare('DELETE FROM review_sessions WHERE run_id=?').run(id);
+      }
+      if (next === 'review') this.db.prepare('INSERT INTO review_sessions(run_id,nonce) VALUES(?,?)').run(id, randomUUID());
+      this.db.prepare('UPDATE runs SET status=? WHERE id=?').run(next, id);
+      this.event(id, 'transition', { from: run.status, to: next });
+    });
+  }
+  attachPlan(id: string, input: unknown) {
+    const plan = validatePlan(input);
+    return this.tx(() => {
+      if (this.read(id).status !== 'planned') throw new Error('Plan can only be attached before activation');
+      this.db.prepare('INSERT INTO plans VALUES(?,?)').run(id, JSON.stringify({ requirements: plan.requirements, tasks: plan.tasks }));
+      this.event(id, 'plan-attached', { fingerprint: plan.fingerprint });
+      return plan;
+    });
+  }
+  plan(id: string) {
+    const row = this.db.prepare('SELECT body FROM plans WHERE run_id=?').get(id);
+    if (!row) throw new Error('No attached plan');
+    return validatePlan(JSON.parse(String(row.body)));
+  }
+  pinReviewer(id: string, pem: string) {
+    const key = normalizeReviewerKey(pem);
+    this.tx(() => {
+      if (this.read(id).status !== 'planned') throw new Error('Reviewer must be pinned before activation');
+      this.db.prepare('INSERT INTO reviewer_keys VALUES(?,?)').run(id, key);
+      this.event(id, 'reviewer-pinned', {});
+    });
+  }
+  private reviewerKey(id: string): string {
+    const row = this.db.prepare('SELECT public_key FROM reviewer_keys WHERE run_id=?').get(id);
+    if (!row) throw new Error('Reviewer key required');
+    return String(row.public_key);
+  }
+  reviewChallenge(id: string) {
+    if (this.read(id).status !== 'review') throw new Error('Run is not under review');
+    const row = this.db.prepare('SELECT nonce FROM review_sessions WHERE run_id=?').get(id);
+    if (!row) throw new Error('No review session');
+    return { runId: id, nonce: String(row.nonce), planFingerprint: this.plan(id).fingerprint };
+  }
+  /** Accept only a review signed by the reviewer pinned before activation. */
+  recordReview(id: string, bundle: unknown) {
+    return this.tx(() => {
+      const challenge = this.reviewChallenge(id);
+      const result = verifyReview(this.plan(id), id, challenge.nonce, this.reviewerKey(id), bundle);
+      this.db.prepare('UPDATE review_sessions SET bundle=? WHERE run_id=?').run(JSON.stringify(bundle), id);
+      this.event(id, 'review-recorded', { result });
+      return result;
+    });
+  }
+  reserve(id: string, maximumMicros: number): string {
+    positive(maximumMicros, 'reservation');
+    return this.tx(() => {
+      const r = this.read(id);
+      if (r.status !== 'active') throw new Error('Run not active');
+      if (Date.now() - r.created >= r.limits.maxDurationMs) throw new Error('Deadline exceeded');
+      if (r.attempts >= r.limits.maxAttempts) throw new Error('Attempt limit exceeded');
+      if (maximumMicros > r.limits.maxCostMicros - r.spent - r.reserved) throw new Error('Cost limit exceeded');
+      const reservation = randomUUID();
+      this.db.prepare('INSERT INTO reservations(id,run_id,amount) VALUES(?,?,?)').run(reservation, id, maximumMicros);
+      this.db.prepare('UPDATE runs SET reserved=reserved+?, attempts=attempts+1 WHERE id=?').run(maximumMicros, id);
+      this.event(id, 'reserved', { reservation, maximumMicros }); return reservation;
+    });
+  }
+  settle(reservation: string, actualMicros: number) {
+    if (!Number.isSafeInteger(actualMicros) || actualMicros < 0) throw new Error('Invalid actual cost');
+    this.tx(() => {
+      const row = this.db.prepare('SELECT * FROM reservations WHERE id=?').get(reservation);
+      if (!row || row.settled !== 0) throw new Error('Unknown or settled reservation');
+      const amount = Number(row.amount), id = String(row.run_id);
+      if (actualMicros > amount) throw new Error('Actual cost exceeds reservation; reconcile manually');
+      this.db.prepare('UPDATE reservations SET settled=1 WHERE id=?').run(reservation);
+      this.db.prepare('UPDATE runs SET spent=spent+?, reserved=reserved-? WHERE id=?').run(actualMicros, amount, id);
+      this.event(id, 'settled', { reservation, actualMicros });
+    });
+  }
+  events(id: string) { return this.db.prepare('SELECT seq,kind,payload,time FROM events WHERE run_id=? ORDER BY seq').all(id); }
+  close() { this.db.close(); }
+}

@@ -1,0 +1,51 @@
+import { readFileSync, statSync } from 'node:fs';
+import { RunStore } from './core.ts';
+import type { Status } from './core.ts';
+import { discoveryReport } from './discovery.ts';
+
+function jsonFile(path: string) {
+  const s = statSync(path);
+  if (!s.isFile() || s.size > 1024 * 1024) throw new Error('Expected JSON file up to 1 MiB');
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+const usage = `Operator CLI (local only):
+  npm run cli -- <db> create <limits.json>
+  npm run cli -- <db> plan <run-id> <plan.json>
+  npm run cli -- <db> pin-reviewer <run-id> <public-key.pem>
+  npm run cli -- <db> challenge <run-id>
+  npm run cli -- <db> status <run-id>
+  npm run cli -- <db> transition <run-id> <active|review|blocked|cancelled|completed>
+  npm run cli -- <db> review <run-id> <signed-bundle.json>
+  npm run cli -- <db> discover <catalog-snapshot.json>  (no database access)
+  npm run cli -- <db> events <run-id>`;
+
+function main(argv: string[]) {
+  const [db, command, ...args] = argv;
+  if (!db || !command || db === '--help') { console.log(usage); return; }
+  const argc: Record<string, number> = { create: 1, plan: 2, 'pin-reviewer': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1 };
+  if (!Object.hasOwn(argc, command) || args.length !== argc[command]) throw new Error(usage);
+  if (command === 'discover') { console.log(JSON.stringify(discoveryReport(jsonFile(args[0])), null, 2)); return; }
+  const store = new RunStore(db);
+  try {
+    let result: unknown;
+    switch (command) {
+      case 'create': result = { id: store.create(jsonFile(args[0])) }; break;
+      case 'plan': result = store.attachPlan(args[0], jsonFile(args[1])); break;
+      case 'pin-reviewer':
+        if (!statSync(args[1]).isFile() || statSync(args[1]).size > 2048) throw new Error('Invalid key file');
+        store.pinReviewer(args[0], readFileSync(args[1], 'utf8')); result = { pinned: true }; break;
+      case 'challenge': result = store.reviewChallenge(args[0]); break;
+      case 'status': result = store.read(args[0]); break;
+      case 'events': result = store.events(args[0]); break;
+      case 'transition':
+        if (!['active','review','blocked','cancelled','completed'].includes(args[1])) throw new Error('Invalid target state');
+        store.transition(args[0], args[1] as Status); result = store.read(args[0]); break;
+      case 'review':
+        result = store.recordReview(args[0], jsonFile(args[1])); break;
+    }
+    console.log(JSON.stringify(result, null, 2));
+  } finally { store.close(); }
+}
+
+try { main(process.argv.slice(2)); } catch (e) { console.error(e instanceof Error ? e.message : 'Unknown error'); process.exitCode = 1; }

@@ -1,0 +1,14 @@
+{
+  "needs": ["documentation", "design-reference"],
+  "catalog": [
+    {
+      "id": "example-docs",
+      "provider": "example",
+      "version": "1.0",
+      "category": "documentation",
+      "access": "read-only",
+      "source": "https://example.com/docs"
+    }
+  ],
+  "approvals": []
+}
