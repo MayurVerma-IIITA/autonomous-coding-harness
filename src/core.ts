@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { validatePlan } from './planning.ts';
 import { normalizeReviewerKey, verifyReview } from './review.ts';
+import { discoveryReport } from './discovery.ts';
 
 export type Limits = Readonly<{ maxCostMicros: number; maxAttempts: number; maxDurationMs: number }>;
 export type Status = 'planned' | 'active' | 'review' | 'completed' | 'blocked' | 'cancelled';
@@ -41,7 +42,9 @@ export class RunStore {
       CREATE TABLE IF NOT EXISTS plans (run_id TEXT PRIMARY KEY REFERENCES runs(id), body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS reviews (run_id TEXT PRIMARY KEY REFERENCES runs(id), revision TEXT NOT NULL, evidence TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS reviewer_keys (run_id TEXT PRIMARY KEY REFERENCES runs(id), public_key TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS review_sessions (run_id TEXT PRIMARY KEY REFERENCES runs(id), nonce TEXT NOT NULL, bundle TEXT);`);
+      CREATE TABLE IF NOT EXISTS review_sessions (run_id TEXT PRIMARY KEY REFERENCES runs(id), nonce TEXT NOT NULL, bundle TEXT);
+      CREATE TABLE IF NOT EXISTS discovery_snapshots (seq INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), snapshot TEXT NOT NULL, report TEXT NOT NULL, time INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS discovery_approvals (run_id TEXT NOT NULL REFERENCES runs(id), entry_id TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(run_id,entry_id));`);
   }
   private tx<T>(fn: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
@@ -96,6 +99,53 @@ export class RunStore {
     const row = this.db.prepare('SELECT body FROM plans WHERE run_id=?').get(id);
     if (!row) throw new Error('No attached plan');
     return validatePlan(JSON.parse(String(row.body)));
+  }
+  private latestDiscovery(id: string) {
+    const row = this.db.prepare('SELECT * FROM discovery_snapshots WHERE run_id=? ORDER BY seq DESC LIMIT 1').get(id);
+    if (!row) throw new Error('No discovery snapshot');
+    return row;
+  }
+  private discoveryApprovals(id: string) {
+    return this.db.prepare('SELECT entry_id AS id,fingerprint FROM discovery_approvals WHERE run_id=? ORDER BY entry_id').all(id);
+  }
+  /** Store advisory metadata, never runtime tool permissions. */
+  recordDiscovery(id: string, input: unknown) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid snapshot');
+    const data = input as Record<string, unknown>;
+    if (Object.keys(data).length !== 2 || !Object.hasOwn(data, 'needs') || !Object.hasOwn(data, 'catalog')) throw new Error('Expected needs and catalog only');
+    return this.tx(() => {
+      if (this.read(id).status !== 'planned') throw new Error('Discovery is only available before activation');
+      const preliminary = discoveryReport({ needs: data.needs, catalog: data.catalog, approvals: this.discoveryApprovals(id) });
+      const previous = this.db.prepare('SELECT snapshot FROM discovery_snapshots WHERE run_id=? ORDER BY seq DESC LIMIT 1').get(id);
+      if (previous && JSON.stringify([...JSON.parse(String(previous.snapshot)).needs].sort()) !== JSON.stringify([...(data.needs as string[])].sort())) throw new Error('Project needs changed; create a new reviewed run');
+      for (const approval of this.discoveryApprovals(id)) {
+        if (!preliminary.recommendations.some(x => x.id === approval.id && x.fingerprint === approval.fingerprint && x.status === 'approved-metadata')) {
+          this.db.prepare('DELETE FROM discovery_approvals WHERE run_id=? AND entry_id=?').run(id, approval.id);
+          this.event(id, 'discovery-metadata-invalidated', { entryId: approval.id, fingerprint: approval.fingerprint });
+        }
+      }
+      const report = discoveryReport({ needs: data.needs, catalog: data.catalog, approvals: this.discoveryApprovals(id) });
+      const snapshot = JSON.stringify(data);
+      this.db.prepare('INSERT INTO discovery_snapshots(run_id,snapshot,report,time) VALUES(?,?,?,?)').run(id, snapshot, JSON.stringify(report), Date.now());
+      this.event(id, 'discovery-recorded', { recommendations: report.recommendations.length, missing: report.missing });
+      return report;
+    });
+  }
+  discovery(id: string) {
+    this.read(id);
+    const row = this.latestDiscovery(id);
+    const snapshot = JSON.parse(String(row.snapshot));
+    return discoveryReport({ ...snapshot, approvals: this.discoveryApprovals(id) });
+  }
+  approveDiscoveryMetadata(id: string, entryId: string, fingerprint: string) {
+    return this.tx(() => {
+      if (this.read(id).status !== 'planned') throw new Error('Approval is only available before activation');
+      const item = this.discovery(id).recommendations.find(x => x.id === entryId && x.fingerprint === fingerprint);
+      if (!item || item.status !== 'recommended-for-review') throw new Error('No matching eligible metadata entry');
+      this.db.prepare('INSERT INTO discovery_approvals VALUES(?,?,?) ON CONFLICT(run_id,entry_id) DO UPDATE SET fingerprint=excluded.fingerprint').run(id, entryId, fingerprint);
+      this.event(id, 'discovery-metadata-approved', { entryId, fingerprint, executionEnabled: false });
+      return this.discovery(id);
+    });
   }
   pinReviewer(id: string, pem: string) {
     const key = normalizeReviewerKey(pem);

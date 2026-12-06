@@ -26,4 +26,6 @@ Before implementation, an operator can export or assemble an integration catalog
 
 ## Next phase
 
+For persistent, run-scoped metadata, use `record-discovery <run-id> <snapshot.json>` with exactly `needs` and `catalog` (omit `approvals`). The first snapshot pins the declared categories for the run. `discovery <run-id>` returns the latest report; `approve-metadata <run-id> <entry-id> <fingerprint>` records the operator's advisory approval of a matching eligible entry. Changes or removal invalidate approvals, including if old metadata is later restored. Snapshots and approval events remain in the local database. These actions do not authorize real integrations; discovery remains a read-only planning aid.
+
 Add project-specific evidence collection, access controls protecting the state database, reviewer key lifecycle and independent evidence retention. Validate an execution environment and approved tool integration before adding external operations. No production-readiness claim is made for this prototype.
