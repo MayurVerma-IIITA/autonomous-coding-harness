@@ -5,6 +5,7 @@ import { normalizeReviewerKey, verifyReview } from './review.ts';
 import { discoveryReport } from './discovery.ts';
 import { inspectWorkspace } from './workspace.ts';
 import { profilePlan } from './profiles.ts';
+import { validateUsage } from './usage.ts';
 
 export type Limits = Readonly<{ maxCostMicros: number; maxAttempts: number; maxDurationMs: number }>;
 export type Status = 'planned' | 'active' | 'review' | 'completed' | 'blocked' | 'cancelled';
@@ -52,6 +53,7 @@ export class RunStore {
     this.db.exec(`PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, spent INTEGER NOT NULL, reserved INTEGER NOT NULL, attempts INTEGER NOT NULL, created INTEGER NOT NULL, limits TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), kind TEXT NOT NULL, payload TEXT NOT NULL, time INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), amount INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS usage_records (reservation_id TEXT PRIMARY KEY REFERENCES reservations(id), body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS plans (run_id TEXT PRIMARY KEY REFERENCES runs(id), body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS reviews (run_id TEXT PRIMARY KEY REFERENCES runs(id), revision TEXT NOT NULL, evidence TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS reviewer_keys (run_id TEXT PRIMARY KEY REFERENCES runs(id), public_key TEXT NOT NULL);
@@ -293,7 +295,9 @@ export class RunStore {
   }
   settle(reservation: string, actualMicros: number) {
     if (!Number.isSafeInteger(actualMicros) || actualMicros < 0) throw new Error('Invalid actual cost');
-    this.tx(() => {
+    this.tx(() => this.settleReservation(reservation, actualMicros));
+  }
+  private settleReservation(reservation: string, actualMicros: number) {
       const row = this.db.prepare('SELECT * FROM reservations WHERE id=?').get(reservation);
       if (!row || row.settled !== 0) throw new Error('Unknown or settled reservation');
       const amount = Number(row.amount), id = String(row.run_id);
@@ -301,7 +305,27 @@ export class RunStore {
       this.db.prepare('UPDATE reservations SET settled=1 WHERE id=?').run(reservation);
       this.db.prepare('UPDATE runs SET spent=spent+?, reserved=reserved-? WHERE id=?').run(actualMicros, amount, id);
       this.event(id, 'settled', { reservation, actualMicros });
+      return id;
+  }
+  settleUsage(reservation: string, input: unknown) {
+    const usage = validateUsage(input);
+    return this.tx(() => {
+      const id = this.settleReservation(reservation, usage.actualMicros);
+      this.db.prepare('INSERT INTO usage_records VALUES(?,?)').run(reservation, JSON.stringify(usage));
+      this.event(id, 'usage-recorded', { reservation, ...usage });
+      return this.usageSummary(id);
     });
+  }
+  usageSummary(id: string) {
+    const run = this.read(id);
+    const rows = this.db.prepare('SELECT u.body FROM usage_records u JOIN reservations r ON r.id=u.reservation_id WHERE r.run_id=?').all(id);
+    let input = 0n, cached = 0n, output = 0n, reportedCost = 0n;
+    for (const row of rows) {
+      const u = validateUsage(JSON.parse(String(row.body)));
+      input += BigInt(u.inputTokens); cached += BigInt(u.cachedInputTokens); output += BigInt(u.outputTokens); reportedCost += BigInt(u.actualMicros);
+    }
+    const settled = this.db.prepare('SELECT COUNT(*) AS count FROM reservations WHERE run_id=? AND settled=1').get(id);
+    return { runId: id, reportedRecords: rows.length, unreportedSettlements: Number(settled?.count ?? 0) - rows.length, inputTokens: input.toString(), cachedInputTokens: cached.toString(), outputTokens: output.toString(), reportedCostMicros: reportedCost.toString(), totalSpentMicros: run.spent, reservedMicros: run.reserved };
   }
   events(id: string) { return this.db.prepare('SELECT seq,kind,payload,time FROM events WHERE run_id=? ORDER BY seq').all(id); }
   close() { this.db.close(); }

@@ -63,6 +63,12 @@ Use `complete-task <run-id> <task-id> <evidence.json>` with exactly `revision`, 
 
 `context <run-id> <context-input.json>` creates a compact, offline packet for a task in the attached plan. Input fields are `taskId`, `revision`, `maxBytes` and `snippets`; each operator-supplied snippet has `id`, `revision`, `requirementIds`, `required` and `content`. The packet retains the task, its relevant requirements and plan fingerprint, excludes irrelevant or stale optional references, deduplicates matching content, and includes required references before optional ones. Required stale or oversized material blocks the packet instead of being silently discarded. Reference text is labeled untrusted data; it is never executed or interpreted as instruction authority. The byte budget applies to compact JSON serialization of the packet, not the pretty-printed CLI report, and is not a provider token count. No network retrieval, model call, durable storage of snippet content, or credential transfer is performed. The operator must independently establish the provenance and suitability of the supplied material.
 
+## Usage accounting and benchmark
+
+`reserve-cost <run-id> <maximum-micros>` records an advance cost reservation. `settle-usage <reservation-id> <usage.json>` records operator-supplied provider and model labels, `inputTokens`, `cachedInputTokens` (a subset of input), `outputTokens` and `actualMicros` atomically with settlement. `usage <run-id>` reports tokens and costs, separating settlements with no usage report from reported usage. Use one consistent currency for all costs in a run. These are operator-imported figures, not verified invoices, live model calls or remote billing enforcement.
+
+`benchmark <paired-results.json>` compares operator-supplied matched tasks in a single `currency`. Each pair has `taskId`, `criteriaFingerprint`, `baseline` and `optimized`; both outcomes have `passed` and `costMicros`. It retains failed-task costs and reports regressions. The proposed 30% median savings target is met only with at least 20 comparable successful pairs and no regressions. Results depend on truthful, quality-matched inputs; synthetic fixtures are not production benchmark results.
+
 ## Next phase
 
 Add project-specific evidence collection, access controls protecting the state database, reviewer key lifecycle and independent evidence retention. Validate an execution environment and approved tool integration before adding external operations. No production-readiness claim is made for this prototype.
