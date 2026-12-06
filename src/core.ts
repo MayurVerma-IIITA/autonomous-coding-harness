@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { validatePlan } from './planning.ts';
 import { normalizeReviewerKey, verifyReview } from './review.ts';
 import { discoveryReport } from './discovery.ts';
@@ -10,6 +10,15 @@ export type Limits = Readonly<{ maxCostMicros: number; maxAttempts: number; maxD
 export type Status = 'planned' | 'active' | 'review' | 'completed' | 'blocked' | 'cancelled';
 export type TaskStatus = 'pending' | 'in-progress' | 'completed' | 'blocked';
 export type TaskAction = 'start' | 'complete' | 'block' | 'reopen';
+type TaskEvidence = Readonly<{ revision: string; artifactDigest: string }>;
+function validateTaskEvidence(input: unknown): TaskEvidence {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Task evidence required');
+  const e = input as Record<string, unknown>;
+  if (Object.keys(e).length !== 3 || typeof e.revision !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(e.revision) || typeof e.artifactDigest !== 'string' || !/^[a-f0-9]{64}$/.test(e.artifactDigest) || typeof e.artifactBase64 !== 'string' || !e.artifactBase64.length || e.artifactBase64.length > 512 * 1024) throw new Error('Invalid task evidence');
+  const bytes = Buffer.from(e.artifactBase64, 'base64');
+  if (bytes.toString('base64') !== e.artifactBase64 || createHash('sha256').update(bytes).digest('hex') !== e.artifactDigest) throw new Error('Task evidence digest mismatch');
+  return { revision: e.revision, artifactDigest: e.artifactDigest };
+}
 export type Capability = 'read-project' | 'write-project' | 'run-tests' | 'release-production';
 type Run = { id: string; status: Status; spent: number; reserved: number; attempts: number; created: number; limits: Limits };
 
@@ -50,7 +59,9 @@ export class RunStore {
       CREATE TABLE IF NOT EXISTS discovery_snapshots (seq INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), snapshot TEXT NOT NULL, report TEXT NOT NULL, time INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS discovery_approvals (run_id TEXT NOT NULL REFERENCES runs(id), entry_id TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(run_id,entry_id));
       CREATE TABLE IF NOT EXISTS workspace_registrations (run_id TEXT PRIMARY KEY REFERENCES runs(id), parent TEXT NOT NULL, child TEXT NOT NULL, inspection TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS task_states (run_id TEXT NOT NULL REFERENCES runs(id), task_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','in-progress','completed','blocked')), PRIMARY KEY(run_id,task_id));`);
+      CREATE TABLE IF NOT EXISTS task_states (run_id TEXT NOT NULL REFERENCES runs(id), task_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','in-progress','completed','blocked')), PRIMARY KEY(run_id,task_id));
+      CREATE TABLE IF NOT EXISTS task_attempts (run_id TEXT NOT NULL, task_id TEXT NOT NULL, count INTEGER NOT NULL CHECK(count>=0), PRIMARY KEY(run_id,task_id), FOREIGN KEY(run_id,task_id) REFERENCES task_states(run_id,task_id));
+      CREATE TABLE IF NOT EXISTS task_evidence (run_id TEXT NOT NULL, task_id TEXT NOT NULL, revision TEXT NOT NULL, artifact_digest TEXT NOT NULL, PRIMARY KEY(run_id,task_id), FOREIGN KEY(run_id,task_id) REFERENCES task_states(run_id,task_id));`);
   }
   private tx<T>(fn: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
@@ -88,6 +99,7 @@ export class RunStore {
         this.initializeTaskStates(id);
         if (run.status === 'review') {
           this.db.prepare("UPDATE task_states SET status='pending' WHERE run_id=?").run(id);
+          this.db.prepare('DELETE FROM task_evidence WHERE run_id=?').run(id);
           this.event(id, 'tasks-reset-for-review', {});
         }
         this.db.prepare('DELETE FROM reviews WHERE run_id=?').run(id);
@@ -128,27 +140,37 @@ export class RunStore {
     const run = this.read(id), plan = this.plan(id);
     const rows = this.db.prepare('SELECT task_id,status FROM task_states WHERE run_id=?').all(id);
     const states = new Map(rows.map(r => [String(r.task_id), String(r.status) as TaskStatus]));
-    const tasks = plan.tasks.map(t => ({ id: t.id, status: states.get(t.id) ?? 'pending' as TaskStatus, dependsOn: t.dependsOn }));
+    const attempts = new Map(this.db.prepare('SELECT task_id,count FROM task_attempts WHERE run_id=?').all(id).map(r => [String(r.task_id), Number(r.count)]));
+    const evidence = new Map(this.db.prepare('SELECT task_id,revision,artifact_digest FROM task_evidence WHERE run_id=?').all(id).map(r => [String(r.task_id), { revision: String(r.revision), artifactDigest: String(r.artifact_digest) }]));
+    const tasks = plan.tasks.map(t => ({ id: t.id, status: states.get(t.id) ?? 'pending' as TaskStatus, dependsOn: t.dependsOn, attempts: attempts.get(t.id) ?? 0, evidence: evidence.get(t.id) ?? null }));
     const counts = { pending: 0, 'in-progress': 0, completed: 0, blocked: 0 };
     for (const t of tasks) counts[t.status]++;
-    const ready = run.status === 'active' && counts['in-progress'] === 0 ? tasks.filter(t => t.status === 'pending' && t.dependsOn.every(d => states.get(d) === 'completed')).map(t => t.id) : [];
-    return { runId: id, runStatus: run.status, total: tasks.length, counts, percentComplete: Math.floor(100 * counts.completed / tasks.length), allCompleted: counts.completed === tasks.length, ready, tasks };
+    const ready = run.status === 'active' && counts['in-progress'] === 0 ? tasks.filter(t => t.status === 'pending' && t.attempts < run.limits.maxAttempts && t.dependsOn.every(d => states.get(d) === 'completed' && evidence.has(d))).map(t => t.id) : [];
+    const exhausted = tasks.filter(t => t.status !== 'completed' && t.attempts >= run.limits.maxAttempts).map(t => t.id);
+    return { runId: id, runStatus: run.status, total: tasks.length, counts, percentComplete: Math.floor(100 * counts.completed / tasks.length), allCompleted: counts.completed === tasks.length && tasks.every(t => t.evidence !== null), ready, exhausted, tasks };
   }
   /** Updates operator bookkeeping only; does not schedule or execute code. */
-  updateTask(id: string, taskId: string, action: TaskAction) {
+  updateTask(id: string, taskId: string, action: TaskAction, evidence?: unknown) {
     return this.tx(() => {
       const run = this.read(id);
       if (run.status !== 'active') throw new Error('Run not active');
       this.initializeTaskStates(id);
       const progress = this.taskProgress(id), task = progress.tasks.find(t => t.id === taskId);
       if (!task) throw new Error('Unknown task');
+      if (action !== 'complete' && evidence !== undefined) throw new Error('Evidence only accepted on completion');
       let next: TaskStatus;
       if (action === 'start' && task.status === 'pending' && progress.ready.includes(taskId)) {
         if (Date.now() - run.created >= run.limits.maxDurationMs) throw new Error('Deadline exceeded');
+        this.db.prepare('INSERT INTO task_attempts VALUES(?,?,1) ON CONFLICT(run_id,task_id) DO UPDATE SET count=count+1').run(id, taskId);
         next = 'in-progress';
-      } else if (action === 'complete' && task.status === 'in-progress') next = 'completed';
+      } else if (action === 'complete' && task.status === 'in-progress') {
+        const verified = validateTaskEvidence(evidence);
+        this.db.prepare('INSERT INTO task_evidence VALUES(?,?,?,?)').run(id, taskId, verified.revision, verified.artifactDigest);
+        this.event(id, 'task-evidence-recorded', { taskId, ...verified });
+        next = 'completed';
+      }
       else if (action === 'block' && task.status === 'in-progress') next = 'blocked';
-      else if (action === 'reopen' && task.status === 'blocked') next = 'pending';
+      else if (action === 'reopen' && task.status === 'blocked' && task.attempts < run.limits.maxAttempts) next = 'pending';
       else throw new Error('Illegal task transition or unmet dependencies');
       this.db.prepare('UPDATE task_states SET status=? WHERE run_id=? AND task_id=?').run(next, id, taskId);
       this.event(id, 'task-transition', { taskId, from: task.status, to: next });

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reviewer, artifact } from './fixtures.ts';
+import { reviewer, artifact, taskEvidence } from './fixtures.ts';
 
 test('operator CLI persists state and refuses unreviewed completion', () => {
   const dir = mkdtempSync(join(tmpdir(), 'harness-cli-'));
@@ -22,7 +22,8 @@ test('operator CLI persists state and refuses unreviewed completion', () => {
     assert.equal(cli('transition', id, 'active').status, 0);
     assert.equal(cli('transition', id, 'review').status, 1);
     assert.equal(cli('task', id, 'T1', 'start').status, 0);
-    assert.equal(cli('task', id, 'T1', 'complete').status, 0);
+    writeFileSync(evidence, JSON.stringify(taskEvidence));
+    assert.equal(cli('complete-task', id, 'T1', evidence).status, 0);
     assert.equal(JSON.parse(cli('progress', id).stdout).percentComplete, 100);
     assert.equal(cli('transition', id, 'review').status, 0);
     assert.equal(cli('transition', id, 'completed').status, 1);

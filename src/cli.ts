@@ -30,14 +30,15 @@ const usage = `Operator CLI (local only):
   npm run cli -- <db> register-workspace <run-id> <parent> <child> <policy.json>
   npm run cli -- <db> workspace-status <run-id>
   npm run cli -- <db> progress <run-id>
-  npm run cli -- <db> task <run-id> <task-id> <start|complete|block|reopen>
+  npm run cli -- <db> task <run-id> <task-id> <start|block|reopen>
+  npm run cli -- <db> complete-task <run-id> <task-id> <evidence.json>
   npm run cli -- <db> assess-isolation <assessment.json>  (no database access)
   npm run cli -- <db> events <run-id>`;
 
 function main(argv: string[]) {
   const [db, command, ...args] = argv;
   if (!db || !command || db === '--help') { console.log(usage); return; }
-  const argc: Record<string, number> = { create: 1, plan: 2, 'profile-plan': 3, 'preview-profile': 2, 'pin-reviewer': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1, 'record-discovery': 2, discovery: 1, 'approve-metadata': 3, 'inspect-workspace': 3, 'register-workspace': 4, 'workspace-status': 1, 'assess-isolation': 1, progress: 1, task: 3 };
+  const argc: Record<string, number> = { create: 1, plan: 2, 'profile-plan': 3, 'preview-profile': 2, 'pin-reviewer': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1, 'record-discovery': 2, discovery: 1, 'approve-metadata': 3, 'inspect-workspace': 3, 'register-workspace': 4, 'workspace-status': 1, 'assess-isolation': 1, progress: 1, task: 3, 'complete-task': 3 };
   if (!Object.hasOwn(argc, command) || args.length !== argc[command]) throw new Error(usage);
   if (command === 'discover') { console.log(JSON.stringify(discoveryReport(jsonFile(args[0])), null, 2)); return; }
   if (command === 'inspect-workspace') { console.log(JSON.stringify(inspectWorkspace(args[0], args[1], jsonFile(args[2])), null, 2)); return; }
@@ -57,8 +58,9 @@ function main(argv: string[]) {
       case 'status': result = store.read(args[0]); break;
       case 'progress': result = store.taskProgress(args[0]); break;
       case 'task':
-        if (!['start','complete','block','reopen'].includes(args[2])) throw new Error('Invalid task action');
+        if (!['start','block','reopen'].includes(args[2])) throw new Error('Invalid task action');
         result = store.updateTask(args[0], args[1], args[2] as TaskAction); break;
+      case 'complete-task': result = store.updateTask(args[0], args[1], 'complete', jsonFile(args[2])); break;
       case 'events': result = store.events(args[0]); break;
       case 'record-discovery': result = store.recordDiscovery(args[0], jsonFile(args[1])); break;
       case 'discovery': result = store.discovery(args[0]); break;
