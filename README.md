@@ -38,7 +38,7 @@ Run `npm run cli -- :memory: assess-isolation examples/isolation-assessment.json
 
 ### Containerized harness tests
 
-For routine validation of this repository's own test suite, Docker Desktop with Linux containers can build a dedicated test image. The build context is restricted to the harness source, package metadata and test fixtures; no host filesystem mounts or credentials are passed into the test container. The Node image tag is a development baseline, not a pinned production image.
+For routine validation of this repository's own test suite, Docker Desktop with Linux containers can build a dedicated test image. The build context is restricted to the harness source, package metadata and test fixtures; no host filesystem mounts or credentials are passed into the test container. The Node image is pinned to the digest observed in the first successful Docker build. Review and update the pin periodically.
 
 ```powershell
 docker build --network none -f Dockerfile.test -t ach-test .
@@ -46,6 +46,8 @@ docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-
 ```
 
 These commands run only the fixed harness test suite. They are not an arbitrary-project execution adapter or a complete isolation attestation. Record the test output from the actual Docker environment before claiming container compatibility.
+
+Validation baseline: on 6 December 2026 the operator reported 19/19 tests passing natively on Windows and then 19/19 under Docker Desktop (WSL2, Linux containers) with the restricted test command. This confirms compatibility of the harness test suite with that configuration, not every isolation control or unsupported workload. The GitHub Actions workflow defines recurring native Windows/Linux and restricted container checks using hosted runners and read-only repository permissions.
 
 ## Next phase
 
