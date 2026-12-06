@@ -32,6 +32,10 @@ For persistent, run-scoped metadata, use `record-discovery <run-id> <snapshot.js
 
 Use `register-workspace <run-id> <parent> <child> <policy.json>` before activation to persist an inspection. The run's duration ceiling may not be exceeded, and a registration cannot be overwritten. `workspace-status <run-id>` reports whether the registered directory's canonical path and device/inode still match. These identity values are point-in-time metadata and are not a guarantee against substitution, symlink races or shared filesystem access. Existing runs remain compatible without registration. This module does not create workspaces, execute code, or enforce runtime isolation.
 
+### Isolation backend assessment
+
+Run `npm run cli -- :memory: assess-isolation examples/isolation-assessment.json` to identify missing control documentation. The example intentionally has no observations. Supported candidate categories are local container, disposable VM and managed isolated worker. Independently reviewed observations require a digest reference and explicit pass/fail status; unverified observations are reported as missing. All nine controls must be documented as passing before the report marks its documentation complete. The importer cannot verify the evidence merely from a digest, does not contact a backend, and always reports runtime isolation unverified and execution disabled. Backend selection and validation remain operator decisions.
+
 ## Next phase
 
 Add project-specific evidence collection, access controls protecting the state database, reviewer key lifecycle and independent evidence retention. Validate an execution environment and approved tool integration before adding external operations. No production-readiness claim is made for this prototype.

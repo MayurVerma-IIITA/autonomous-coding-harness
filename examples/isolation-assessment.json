@@ -1,0 +1,12 @@
+{
+  "backend": "disposable-vm",
+  "policy": {
+    "network": "denied",
+    "hostCredentials": false,
+    "productionAccess": false,
+    "maxDurationMs": 60000,
+    "maxMemoryMiB": 512,
+    "maxCpuCount": 2
+  },
+  "observations": []
+}
