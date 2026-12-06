@@ -4,6 +4,7 @@ import { validatePlan } from './planning.ts';
 import { normalizeReviewerKey, verifyReview } from './review.ts';
 import { discoveryReport } from './discovery.ts';
 import { inspectWorkspace } from './workspace.ts';
+import { profilePlan } from './profiles.ts';
 
 export type Limits = Readonly<{ maxCostMicros: number; maxAttempts: number; maxDurationMs: number }>;
 export type Status = 'planned' | 'active' | 'review' | 'completed' | 'blocked' | 'cancelled';
@@ -96,6 +97,10 @@ export class RunStore {
       this.event(id, 'plan-attached', { fingerprint: plan.fingerprint });
       return plan;
     });
+  }
+  attachProfilePlan(id: string, profile: unknown, input: unknown) {
+    const reviewed = profilePlan(profile, input);
+    return this.attachPlan(id, { requirements: reviewed.requirements, tasks: reviewed.tasks });
   }
   plan(id: string) {
     const row = this.db.prepare('SELECT body FROM plans WHERE run_id=?').get(id);

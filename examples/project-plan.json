@@ -1,0 +1,4 @@
+{
+  "requirements": [{"id": "R1", "description": "Render a descriptive home page title", "mandatory": true}],
+  "tasks": [{"id": "T1", "description": "Implement the home page title", "requirements": ["R1"], "dependsOn": []}]
+}

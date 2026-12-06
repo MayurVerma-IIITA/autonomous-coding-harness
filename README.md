@@ -49,6 +49,10 @@ These commands run only the fixed harness test suite. They are not an arbitrary-
 
 Validation baseline: on 6 December 2026 the operator reported 19/19 tests passing natively on Windows and then 19/19 under Docker Desktop (WSL2, Linux containers) with the restricted test command. This confirms compatibility of the harness test suite with that configuration, not every isolation control or unsupported workload. The GitHub Actions workflow defines recurring native Windows/Linux and restricted container checks using hosted runners and read-only repository permissions.
 
+## Project verification profiles
+
+Select `web`, `api`, or `cli` using `preview-profile <profile> <plan.json>` to review mandatory baseline and project-specific quality requirements. Use `profile-plan <run-id> <profile> <plan.json>` to attach the expanded reviewed plan to a new run. Original requirements are preserved and six additional mandatory quality requirements are bound to the plan fingerprint. They require independent signed evidence before completion. The profiles define review criteria, not commands or automated tests; project-specific performance targets and acceptance rubrics must be agreed separately. Existing plain plans remain supported.
+
 ## Next phase
 
 Add project-specific evidence collection, access controls protecting the state database, reviewer key lifecycle and independent evidence retention. Validate an execution environment and approved tool integration before adding external operations. No production-readiness claim is made for this prototype.

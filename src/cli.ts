@@ -4,6 +4,7 @@ import type { Status } from './core.ts';
 import { discoveryReport } from './discovery.ts';
 import { inspectWorkspace } from './workspace.ts';
 import { assessIsolation } from './isolation.ts';
+import { profilePlan } from './profiles.ts';
 
 function jsonFile(path: string) {
   const s = statSync(path);
@@ -14,6 +15,8 @@ function jsonFile(path: string) {
 const usage = `Operator CLI (local only):
   npm run cli -- <db> create <limits.json>
   npm run cli -- <db> plan <run-id> <plan.json>
+  npm run cli -- <db> profile-plan <run-id> <web|api|cli> <plan.json>
+  npm run cli -- <db> preview-profile <web|api|cli> <plan.json>
   npm run cli -- <db> pin-reviewer <run-id> <public-key.pem>
   npm run cli -- <db> challenge <run-id>
   npm run cli -- <db> status <run-id>
@@ -32,17 +35,19 @@ const usage = `Operator CLI (local only):
 function main(argv: string[]) {
   const [db, command, ...args] = argv;
   if (!db || !command || db === '--help') { console.log(usage); return; }
-  const argc: Record<string, number> = { create: 1, plan: 2, 'pin-reviewer': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1, 'record-discovery': 2, discovery: 1, 'approve-metadata': 3, 'inspect-workspace': 3, 'register-workspace': 4, 'workspace-status': 1, 'assess-isolation': 1 };
+  const argc: Record<string, number> = { create: 1, plan: 2, 'profile-plan': 3, 'preview-profile': 2, 'pin-reviewer': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1, 'record-discovery': 2, discovery: 1, 'approve-metadata': 3, 'inspect-workspace': 3, 'register-workspace': 4, 'workspace-status': 1, 'assess-isolation': 1 };
   if (!Object.hasOwn(argc, command) || args.length !== argc[command]) throw new Error(usage);
   if (command === 'discover') { console.log(JSON.stringify(discoveryReport(jsonFile(args[0])), null, 2)); return; }
   if (command === 'inspect-workspace') { console.log(JSON.stringify(inspectWorkspace(args[0], args[1], jsonFile(args[2])), null, 2)); return; }
   if (command === 'assess-isolation') { console.log(JSON.stringify(assessIsolation(jsonFile(args[0])), null, 2)); return; }
+  if (command === 'preview-profile') { console.log(JSON.stringify(profilePlan(args[0], jsonFile(args[1])), null, 2)); return; }
   const store = new RunStore(db);
   try {
     let result: unknown;
     switch (command) {
       case 'create': result = { id: store.create(jsonFile(args[0])) }; break;
       case 'plan': result = store.attachPlan(args[0], jsonFile(args[1])); break;
+      case 'profile-plan': result = store.attachProfilePlan(args[0], args[1], jsonFile(args[2])); break;
       case 'pin-reviewer':
         if (!statSync(args[1]).isFile() || statSync(args[1]).size > 2048) throw new Error('Invalid key file');
         store.pinReviewer(args[0], readFileSync(args[1], 'utf8')); result = { pinned: true }; break;
