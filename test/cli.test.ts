@@ -20,6 +20,10 @@ test('operator CLI persists state and refuses unreviewed completion', () => {
     const rkey = reviewer(), key = join(dir, 'public.pem'); writeFileSync(key, rkey.pem);
     assert.equal(cli('pin-reviewer', id, key).status, 0);
     assert.equal(cli('transition', id, 'active').status, 0);
+    assert.equal(cli('transition', id, 'review').status, 1);
+    assert.equal(cli('task', id, 'T1', 'start').status, 0);
+    assert.equal(cli('task', id, 'T1', 'complete').status, 0);
+    assert.equal(JSON.parse(cli('progress', id).stdout).percentComplete, 100);
     assert.equal(cli('transition', id, 'review').status, 0);
     assert.equal(cli('transition', id, 'completed').status, 1);
     const revision = 'a'.repeat(40);

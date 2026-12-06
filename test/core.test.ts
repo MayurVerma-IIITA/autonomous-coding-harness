@@ -33,6 +33,7 @@ test('budget reservations, transitions and terminal state', () => {
     assert.throws(() => s.settle(r, 40));
     const r2 = s.reserve(id, 60);
     assert.throws(() => s.reserve(id, 1));
+    s.updateTask(id, 'T1', 'start'); s.updateTask(id, 'T1', 'complete');
     s.transition(id, 'review');
     assert.throws(() => s.transition(id, 'completed'));
     s.settle(r2, 50);
@@ -67,7 +68,7 @@ test('review invalidated on return to active; missing or failing evidence blocks
     assert.throws(() => s.transition(run, 'active'), /Reviewer key required/);
     const rkey = reviewer(); s.pinReviewer(run, rkey.pem);
     assert.throws(() => s.pinReviewer(run, reviewer().pem));
-    s.transition(run, 'active'); s.transition(run, 'review');
+    s.transition(run, 'active'); s.updateTask(run, 'T1', 'start'); s.updateTask(run, 'T1', 'complete'); s.transition(run, 'review');
     const rev = 'a'.repeat(40);
     const body = () => ({ ...s.reviewChallenge(run), revision: rev, artifacts: [artifact()] });
     s.recordReview(run, rkey.signBody({ ...body(), artifacts: [artifact('fail')] }));
@@ -77,7 +78,7 @@ test('review invalidated on return to active; missing or failing evidence blocks
     assert.throws(() => s.recordReview(run, reviewer().signBody(body())), /signature/);
     assert.throws(() => s.recordReview(run, rkey.signBody({ ...body(), artifacts: [{ ...artifact(), artifactDigest: 'a'.repeat(64) }] })), /digest/);
     s.recordReview(run, signed);
-    s.transition(run, 'active'); s.transition(run, 'review');
+    s.transition(run, 'active'); s.updateTask(run, 'T1', 'start'); s.updateTask(run, 'T1', 'complete'); s.transition(run, 'review');
     assert.throws(() => s.transition(run, 'completed'));
     assert.throws(() => s.recordReview(run, signed), /current run/);
     s.recordReview(run, rkey.signBody(body())); s.transition(run, 'completed');

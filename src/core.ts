@@ -8,6 +8,8 @@ import { profilePlan } from './profiles.ts';
 
 export type Limits = Readonly<{ maxCostMicros: number; maxAttempts: number; maxDurationMs: number }>;
 export type Status = 'planned' | 'active' | 'review' | 'completed' | 'blocked' | 'cancelled';
+export type TaskStatus = 'pending' | 'in-progress' | 'completed' | 'blocked';
+export type TaskAction = 'start' | 'complete' | 'block' | 'reopen';
 export type Capability = 'read-project' | 'write-project' | 'run-tests' | 'release-production';
 type Run = { id: string; status: Status; spent: number; reserved: number; attempts: number; created: number; limits: Limits };
 
@@ -47,7 +49,8 @@ export class RunStore {
       CREATE TABLE IF NOT EXISTS review_sessions (run_id TEXT PRIMARY KEY REFERENCES runs(id), nonce TEXT NOT NULL, bundle TEXT);
       CREATE TABLE IF NOT EXISTS discovery_snapshots (seq INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), snapshot TEXT NOT NULL, report TEXT NOT NULL, time INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS discovery_approvals (run_id TEXT NOT NULL REFERENCES runs(id), entry_id TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(run_id,entry_id));
-      CREATE TABLE IF NOT EXISTS workspace_registrations (run_id TEXT PRIMARY KEY REFERENCES runs(id), parent TEXT NOT NULL, child TEXT NOT NULL, inspection TEXT NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS workspace_registrations (run_id TEXT PRIMARY KEY REFERENCES runs(id), parent TEXT NOT NULL, child TEXT NOT NULL, inspection TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS task_states (run_id TEXT NOT NULL REFERENCES runs(id), task_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','in-progress','completed','blocked')), PRIMARY KEY(run_id,task_id));`);
   }
   private tx<T>(fn: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
@@ -74,6 +77,7 @@ export class RunStore {
       const run = this.read(id);
       if (!transitions[run.status].includes(next)) throw new Error('Illegal transition');
       if (next === 'completed') {
+        if (!this.taskProgress(id).allCompleted) throw new Error('Unfinished tasks');
         if (run.reserved !== 0) throw new Error('Unsettled reservations');
         const review = this.db.prepare('SELECT * FROM review_sessions WHERE run_id=?').get(id);
         if (!review?.bundle || !verifyReview(this.plan(id), id, String(review.nonce), this.reviewerKey(id), JSON.parse(String(review.bundle))).passed) throw new Error('Passing review required');
@@ -81,10 +85,18 @@ export class RunStore {
       if (next === 'active') {
         this.plan(id);
         this.reviewerKey(id);
+        this.initializeTaskStates(id);
+        if (run.status === 'review') {
+          this.db.prepare("UPDATE task_states SET status='pending' WHERE run_id=?").run(id);
+          this.event(id, 'tasks-reset-for-review', {});
+        }
         this.db.prepare('DELETE FROM reviews WHERE run_id=?').run(id);
         this.db.prepare('DELETE FROM review_sessions WHERE run_id=?').run(id);
       }
-      if (next === 'review') this.db.prepare('INSERT INTO review_sessions(run_id,nonce) VALUES(?,?)').run(id, randomUUID());
+      if (next === 'review') {
+        if (!this.taskProgress(id).allCompleted) throw new Error('Unfinished tasks');
+        this.db.prepare('INSERT INTO review_sessions(run_id,nonce) VALUES(?,?)').run(id, randomUUID());
+      }
       this.db.prepare('UPDATE runs SET status=? WHERE id=?').run(next, id);
       this.event(id, 'transition', { from: run.status, to: next });
     });
@@ -94,6 +106,7 @@ export class RunStore {
     return this.tx(() => {
       if (this.read(id).status !== 'planned') throw new Error('Plan can only be attached before activation');
       this.db.prepare('INSERT INTO plans VALUES(?,?)').run(id, JSON.stringify({ requirements: plan.requirements, tasks: plan.tasks }));
+      this.initializeTaskStates(id);
       this.event(id, 'plan-attached', { fingerprint: plan.fingerprint });
       return plan;
     });
@@ -106,6 +119,41 @@ export class RunStore {
     const row = this.db.prepare('SELECT body FROM plans WHERE run_id=?').get(id);
     if (!row) throw new Error('No attached plan');
     return validatePlan(JSON.parse(String(row.body)));
+  }
+  private initializeTaskStates(id: string) {
+    const stmt = this.db.prepare("INSERT OR IGNORE INTO task_states VALUES(?,?,'pending')");
+    for (const task of this.plan(id).tasks) stmt.run(id, task.id);
+  }
+  taskProgress(id: string) {
+    const run = this.read(id), plan = this.plan(id);
+    const rows = this.db.prepare('SELECT task_id,status FROM task_states WHERE run_id=?').all(id);
+    const states = new Map(rows.map(r => [String(r.task_id), String(r.status) as TaskStatus]));
+    const tasks = plan.tasks.map(t => ({ id: t.id, status: states.get(t.id) ?? 'pending' as TaskStatus, dependsOn: t.dependsOn }));
+    const counts = { pending: 0, 'in-progress': 0, completed: 0, blocked: 0 };
+    for (const t of tasks) counts[t.status]++;
+    const ready = run.status === 'active' && counts['in-progress'] === 0 ? tasks.filter(t => t.status === 'pending' && t.dependsOn.every(d => states.get(d) === 'completed')).map(t => t.id) : [];
+    return { runId: id, runStatus: run.status, total: tasks.length, counts, percentComplete: Math.floor(100 * counts.completed / tasks.length), allCompleted: counts.completed === tasks.length, ready, tasks };
+  }
+  /** Updates operator bookkeeping only; does not schedule or execute code. */
+  updateTask(id: string, taskId: string, action: TaskAction) {
+    return this.tx(() => {
+      const run = this.read(id);
+      if (run.status !== 'active') throw new Error('Run not active');
+      this.initializeTaskStates(id);
+      const progress = this.taskProgress(id), task = progress.tasks.find(t => t.id === taskId);
+      if (!task) throw new Error('Unknown task');
+      let next: TaskStatus;
+      if (action === 'start' && task.status === 'pending' && progress.ready.includes(taskId)) {
+        if (Date.now() - run.created >= run.limits.maxDurationMs) throw new Error('Deadline exceeded');
+        next = 'in-progress';
+      } else if (action === 'complete' && task.status === 'in-progress') next = 'completed';
+      else if (action === 'block' && task.status === 'in-progress') next = 'blocked';
+      else if (action === 'reopen' && task.status === 'blocked') next = 'pending';
+      else throw new Error('Illegal task transition or unmet dependencies');
+      this.db.prepare('UPDATE task_states SET status=? WHERE run_id=? AND task_id=?').run(next, id, taskId);
+      this.event(id, 'task-transition', { taskId, from: task.status, to: next });
+      return this.taskProgress(id);
+    });
   }
   /** Bind an operator-selected workspace's point-in-time metadata to a run. */
   registerWorkspace(id: string, parent: string, child: string, policy: unknown) {
