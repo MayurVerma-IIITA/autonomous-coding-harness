@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { validatePlan } from './planning.ts';
 import { normalizeReviewerKey, verifyReview } from './review.ts';
 import { discoveryReport } from './discovery.ts';
+import { inspectWorkspace } from './workspace.ts';
 
 export type Limits = Readonly<{ maxCostMicros: number; maxAttempts: number; maxDurationMs: number }>;
 export type Status = 'planned' | 'active' | 'review' | 'completed' | 'blocked' | 'cancelled';
@@ -44,7 +45,8 @@ export class RunStore {
       CREATE TABLE IF NOT EXISTS reviewer_keys (run_id TEXT PRIMARY KEY REFERENCES runs(id), public_key TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS review_sessions (run_id TEXT PRIMARY KEY REFERENCES runs(id), nonce TEXT NOT NULL, bundle TEXT);
       CREATE TABLE IF NOT EXISTS discovery_snapshots (seq INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), snapshot TEXT NOT NULL, report TEXT NOT NULL, time INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS discovery_approvals (run_id TEXT NOT NULL REFERENCES runs(id), entry_id TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(run_id,entry_id));`);
+      CREATE TABLE IF NOT EXISTS discovery_approvals (run_id TEXT NOT NULL REFERENCES runs(id), entry_id TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(run_id,entry_id));
+      CREATE TABLE IF NOT EXISTS workspace_registrations (run_id TEXT PRIMARY KEY REFERENCES runs(id), parent TEXT NOT NULL, child TEXT NOT NULL, inspection TEXT NOT NULL);`);
   }
   private tx<T>(fn: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
@@ -99,6 +101,30 @@ export class RunStore {
     const row = this.db.prepare('SELECT body FROM plans WHERE run_id=?').get(id);
     if (!row) throw new Error('No attached plan');
     return validatePlan(JSON.parse(String(row.body)));
+  }
+  /** Bind an operator-selected workspace's point-in-time metadata to a run. */
+  registerWorkspace(id: string, parent: string, child: string, policy: unknown) {
+    return this.tx(() => {
+      if (this.read(id).status !== 'planned') throw new Error('Workspace must be registered before activation');
+      const inspection = inspectWorkspace(parent, child, policy);
+      if (inspection.policy.maxDurationMs > this.read(id).limits.maxDurationMs) throw new Error('Workspace duration exceeds run limit');
+      this.db.prepare('INSERT INTO workspace_registrations VALUES(?,?,?,?)').run(id, parent, child, JSON.stringify(inspection));
+      this.event(id, 'workspace-registered', { policy: inspection.policy, runtimeIsolationVerified: false });
+      return inspection;
+    });
+  }
+  workspaceStatus(id: string) {
+    this.read(id);
+    const row = this.db.prepare('SELECT * FROM workspace_registrations WHERE run_id=?').get(id);
+    if (!row) throw new Error('No workspace registration');
+    const registered = JSON.parse(String(row.inspection));
+    try {
+      const current = inspectWorkspace(String(row.parent), String(row.child), registered.policy);
+      const unchanged = current.workspace === registered.workspace && current.identity.device === registered.identity.device && current.identity.inode === registered.identity.inode;
+      return { registered, unchanged, runtimeIsolationVerified: false as const, executionEnabled: false as const };
+    } catch {
+      return { registered, unchanged: false, runtimeIsolationVerified: false as const, executionEnabled: false as const };
+    }
   }
   private latestDiscovery(id: string) {
     const row = this.db.prepare('SELECT * FROM discovery_snapshots WHERE run_id=? ORDER BY seq DESC LIMIT 1').get(id);

@@ -36,5 +36,7 @@ export function inspectWorkspace(parent: string, child: string, policy: unknown)
   }
   const actual = realpathSync(cursor), rel = relative(root, actual);
   if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw new Error('Workspace is outside the designated parent');
-  return { workspace: actual, policy: limits, runtimeIsolationVerified: false as const, executionEnabled: false as const };
+  const identity = lstatSync(actual, { bigint: true });
+  if (!identity.isDirectory() || identity.isSymbolicLink()) throw new Error('Workspace identity changed during inspection');
+  return { workspace: actual, identity: { device: identity.dev.toString(), inode: identity.ino.toString() }, policy: limits, runtimeIsolationVerified: false as const, executionEnabled: false as const };
 }

@@ -23,12 +23,14 @@ const usage = `Operator CLI (local only):
   npm run cli -- <db> discovery <run-id>
   npm run cli -- <db> approve-metadata <run-id> <entry-id> <fingerprint>
   npm run cli -- <db> inspect-workspace <parent> <child> <policy.json>  (no database access)
+  npm run cli -- <db> register-workspace <run-id> <parent> <child> <policy.json>
+  npm run cli -- <db> workspace-status <run-id>
   npm run cli -- <db> events <run-id>`;
 
 function main(argv: string[]) {
   const [db, command, ...args] = argv;
   if (!db || !command || db === '--help') { console.log(usage); return; }
-  const argc: Record<string, number> = { create: 1, plan: 2, 'pin-reviewer': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1, 'record-discovery': 2, discovery: 1, 'approve-metadata': 3, 'inspect-workspace': 3 };
+  const argc: Record<string, number> = { create: 1, plan: 2, 'pin-reviewer': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1, 'record-discovery': 2, discovery: 1, 'approve-metadata': 3, 'inspect-workspace': 3, 'register-workspace': 4, 'workspace-status': 1 };
   if (!Object.hasOwn(argc, command) || args.length !== argc[command]) throw new Error(usage);
   if (command === 'discover') { console.log(JSON.stringify(discoveryReport(jsonFile(args[0])), null, 2)); return; }
   if (command === 'inspect-workspace') { console.log(JSON.stringify(inspectWorkspace(args[0], args[1], jsonFile(args[2])), null, 2)); return; }
@@ -46,6 +48,8 @@ function main(argv: string[]) {
       case 'events': result = store.events(args[0]); break;
       case 'record-discovery': result = store.recordDiscovery(args[0], jsonFile(args[1])); break;
       case 'discovery': result = store.discovery(args[0]); break;
+      case 'register-workspace': result = store.registerWorkspace(args[0], args[1], args[2], jsonFile(args[3])); break;
+      case 'workspace-status': result = store.workspaceStatus(args[0]); break;
       case 'approve-metadata': result = store.approveDiscoveryMetadata(args[0], args[1], args[2]); break;
       case 'transition':
         if (!['active','review','blocked','cancelled','completed'].includes(args[1])) throw new Error('Invalid target state');

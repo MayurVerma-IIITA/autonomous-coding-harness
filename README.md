@@ -28,8 +28,10 @@ Before implementation, an operator can export or assemble an integration catalog
 
 The local operator can inspect an existing project directory using `npm run cli -- :memory: inspect-workspace <absolute-parent> <relative-child> <policy.json>`. The parent must be a dedicated directory, and child components must be existing directories without symbolic links. The policy accepts exactly `network: "denied"`, `hostCredentials: false`, `productionAccess: false`, and bounded positive integer `maxDurationMs`, `maxMemoryMiB`, `maxCpuCount`. The output explicitly states that runtime isolation is not verified and execution is disabled. This is a metadata inspection and policy validation checkpoint, not a sandbox; filesystem checks are point-in-time and do not protect against concurrent changes. No project code is executed.
 
-## Next phase
-
 For persistent, run-scoped metadata, use `record-discovery <run-id> <snapshot.json>` with exactly `needs` and `catalog` (omit `approvals`). The first snapshot pins the declared categories for the run. `discovery <run-id>` returns the latest report; `approve-metadata <run-id> <entry-id> <fingerprint>` records the operator's advisory approval of a matching eligible entry. Changes or removal invalidate approvals, including if old metadata is later restored. Snapshots and approval events remain in the local database. These actions do not authorize real integrations; discovery remains a read-only planning aid.
+
+Use `register-workspace <run-id> <parent> <child> <policy.json>` before activation to persist an inspection. The run's duration ceiling may not be exceeded, and a registration cannot be overwritten. `workspace-status <run-id>` reports whether the registered directory's canonical path and device/inode still match. These identity values are point-in-time metadata and are not a guarantee against substitution, symlink races or shared filesystem access. Existing runs remain compatible without registration. This module does not create workspaces, execute code, or enforce runtime isolation.
+
+## Next phase
 
 Add project-specific evidence collection, access controls protecting the state database, reviewer key lifecycle and independent evidence retention. Validate an execution environment and approved tool integration before adding external operations. No production-readiness claim is made for this prototype.
