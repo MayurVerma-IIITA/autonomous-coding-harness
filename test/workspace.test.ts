@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, symlinkSync, rmSync, renameSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, symlinkSync, rmSync, renameSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspectWorkspace, validateWorkspacePolicy } from '../src/workspace.ts';
@@ -41,7 +41,10 @@ test('inspects an existing child directory and rejects invalid workspace paths',
     const root = join(dir, 'projects'); mkdirSync(root);
     const project = join(root, 'project'); mkdirSync(project);
     const external = join(dir, 'other'); mkdirSync(external);
-    symlinkSync(external, join(root, 'link'), 'dir');
+    // Windows directory junctions do not require elevated symlink privileges.
+    const link = join(root, 'link');
+    symlinkSync(external, link, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(lstatSync(link).isSymbolicLink(), true);
     const result = inspectWorkspace(root, 'project', policy);
     assert.equal(result.workspace, project);
     assert.equal(result.runtimeIsolationVerified, false);
