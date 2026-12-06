@@ -2,6 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { RunStore } from './core.ts';
 import type { Status } from './core.ts';
 import { discoveryReport } from './discovery.ts';
+import { inspectWorkspace } from './workspace.ts';
 
 function jsonFile(path: string) {
   const s = statSync(path);
@@ -21,14 +22,16 @@ const usage = `Operator CLI (local only):
   npm run cli -- <db> record-discovery <run-id> <snapshot.json>
   npm run cli -- <db> discovery <run-id>
   npm run cli -- <db> approve-metadata <run-id> <entry-id> <fingerprint>
+  npm run cli -- <db> inspect-workspace <parent> <child> <policy.json>  (no database access)
   npm run cli -- <db> events <run-id>`;
 
 function main(argv: string[]) {
   const [db, command, ...args] = argv;
   if (!db || !command || db === '--help') { console.log(usage); return; }
-  const argc: Record<string, number> = { create: 1, plan: 2, 'pin-reviewer': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1, 'record-discovery': 2, discovery: 1, 'approve-metadata': 3 };
+  const argc: Record<string, number> = { create: 1, plan: 2, 'pin-reviewer': 2, challenge: 1, status: 1, transition: 2, review: 2, events: 1, discover: 1, 'record-discovery': 2, discovery: 1, 'approve-metadata': 3, 'inspect-workspace': 3 };
   if (!Object.hasOwn(argc, command) || args.length !== argc[command]) throw new Error(usage);
   if (command === 'discover') { console.log(JSON.stringify(discoveryReport(jsonFile(args[0])), null, 2)); return; }
+  if (command === 'inspect-workspace') { console.log(JSON.stringify(inspectWorkspace(args[0], args[1], jsonFile(args[2])), null, 2)); return; }
   const store = new RunStore(db);
   try {
     let result: unknown;
