@@ -36,6 +36,17 @@ Use `register-workspace <run-id> <parent> <child> <policy.json>` before activati
 
 Run `npm run cli -- :memory: assess-isolation examples/isolation-assessment.json` to identify missing control documentation. The example intentionally has no observations. Supported candidate categories are local container, disposable VM and managed isolated worker. Independently reviewed observations require a digest reference and explicit pass/fail status; unverified observations are reported as missing. All nine controls must be documented as passing before the report marks its documentation complete. The importer cannot verify the evidence merely from a digest, does not contact a backend, and always reports runtime isolation unverified and execution disabled. Backend selection and validation remain operator decisions.
 
+### Containerized harness tests
+
+For routine validation of this repository's own test suite, Docker Desktop with Linux containers can build a dedicated test image. The build context is restricted to the harness source, package metadata and test fixtures; no host filesystem mounts or credentials are passed into the test container. The Node image tag is a development baseline, not a pinned production image.
+
+```powershell
+docker build --network none -f Dockerfile.test -t ach-test .
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges=true --user 1000:1000 --memory 512m --cpus 2 --pids-limit 128 --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777 ach-test
+```
+
+These commands run only the fixed harness test suite. They are not an arbitrary-project execution adapter or a complete isolation attestation. Record the test output from the actual Docker environment before claiming container compatibility.
+
 ## Next phase
 
 Add project-specific evidence collection, access controls protecting the state database, reviewer key lifecycle and independent evidence retention. Validate an execution environment and approved tool integration before adding external operations. No production-readiness claim is made for this prototype.

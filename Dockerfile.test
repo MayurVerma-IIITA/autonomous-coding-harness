@@ -1,0 +1,9 @@
+FROM node:24-bookworm-slim
+
+WORKDIR /app
+COPY package.json ./
+COPY src/ ./src/
+COPY test/ ./test/
+
+USER 1000:1000
+CMD ["node", "--test", "test/*.test.ts"]

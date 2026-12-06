@@ -1,0 +1,8 @@
+**
+!Dockerfile.test
+!.dockerignore
+!package.json
+!src/
+!src/**
+!test/
+!test/**
