@@ -83,6 +83,10 @@ Before activation, `pin-release-approver <run-id> <public-key.pem>` records a se
 
 `operations <run-id>` produces a local, consistent read-only snapshot of task progress, budget and deadline utilization, usage accounting, workspace identity status, review and release decisions, and aggregate audit event counts. Diagnostic flags identify blocked or exhausted tasks, expired deadlines, outstanding reservations, unreported usage, changed workspaces, failed reviews and denied releases. It omits raw evidence, project paths and event payloads. It does not dispatch alerts, modify run state, connect to a monitoring service, or imply application-level health. Actual deployed-application telemetry is not implemented.
 
+## End-to-end validation
+
+The integration suite covers the local workflow for web, API and CLI profiles, including recovery after reopening the database and proof that incomplete review evidence prevents completion. See [pilot validation protocol](docs/pilot.md) for the proposed real-project benchmark. Synthetic test fixtures verify controller behavior and are not live coding, cost or deployment results.
+
 ## Next phase
 
 Add project-specific evidence collection, access controls protecting the state database, reviewer key lifecycle and independent evidence retention. Validate an execution environment and approved tool integration before adding external operations. No production-readiness claim is made for this prototype.
