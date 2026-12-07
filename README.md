@@ -79,6 +79,10 @@ Before activation, `pin-release-approver <run-id> <public-key.pem>` records a se
 
 `release-approval <run-id> <signed-approval.json>` accepts a detached Ed25519 signature over a JSON payload with exactly `purpose: "release-review-v1"`, `runId`, `candidateFingerprint`, and `decision` (`approve` or `deny`). The envelope uses the same `payload` and lowercase hex `signature` structure as the implementation review. The decision is immutable and does not trigger a deployment or confer runtime access. Separate keys support separation of duties but the operator must ensure independent custody. Actual staging checks, rollback rehearsals, artifact verification and monitoring are performed separately; this module records approval only.
 
+## Operational monitoring
+
+`operations <run-id>` produces a local, consistent read-only snapshot of task progress, budget and deadline utilization, usage accounting, workspace identity status, review and release decisions, and aggregate audit event counts. Diagnostic flags identify blocked or exhausted tasks, expired deadlines, outstanding reservations, unreported usage, changed workspaces, failed reviews and denied releases. It omits raw evidence, project paths and event payloads. It does not dispatch alerts, modify run state, connect to a monitoring service, or imply application-level health. Actual deployed-application telemetry is not implemented.
+
 ## Next phase
 
 Add project-specific evidence collection, access controls protecting the state database, reviewer key lifecycle and independent evidence retention. Validate an execution environment and approved tool integration before adding external operations. No production-readiness claim is made for this prototype.

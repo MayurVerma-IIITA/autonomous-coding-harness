@@ -380,6 +380,41 @@ export class RunStore {
     const settled = this.db.prepare('SELECT COUNT(*) AS count FROM reservations WHERE run_id=? AND settled=1').get(id);
     return { runId: id, reportedRecords: rows.length, unreportedSettlements: Number(settled?.count ?? 0) - rows.length, inputTokens: input.toString(), cachedInputTokens: cached.toString(), outputTokens: output.toString(), reportedCostMicros: reportedCost.toString(), totalSpentMicros: run.spent, reservedMicros: run.reserved };
   }
+  /** Local diagnostic snapshot; never dispatches alerts or exposes raw evidence, paths, or event payloads. */
+  operationsReport(id: string, now = Date.now()) {
+    if (!Number.isSafeInteger(now) || now < 0) throw new Error('Invalid report time');
+    this.db.exec('BEGIN');
+    try {
+      const run = this.read(id);
+      const terminal = ['completed','blocked','cancelled'].includes(run.status);
+      const recentTransition = this.db.prepare("SELECT time FROM events WHERE run_id=? AND kind='transition' ORDER BY seq DESC LIMIT 1").get(id);
+      const elapsedMs = Math.max(0, (terminal && recentTransition ? Number(recentTransition.time) : now) - run.created);
+      const remainingMs = Math.max(0, run.limits.maxDurationMs - elapsedMs);
+      const remainingMicros = run.limits.maxCostMicros - run.spent - run.reserved;
+      const progress = this.db.prepare('SELECT 1 FROM plans WHERE run_id=?').get(id) ? this.taskProgress(id) : null;
+      const usage = this.usageSummary(id);
+      const workspace = this.db.prepare('SELECT 1 FROM workspace_registrations WHERE run_id=?').get(id) ? this.workspaceStatus(id).unchanged : null;
+      const review = this.db.prepare('SELECT nonce,bundle FROM review_sessions WHERE run_id=?').get(id);
+      const reviewState = !review ? 'not-started' : !review.bundle ? 'pending' : verifyReview(this.plan(id), id, String(review.nonce), this.reviewerKey(id), JSON.parse(String(review.bundle))).passed ? 'passed' : 'failed';
+      const release = this.db.prepare('SELECT 1 FROM release_candidates WHERE run_id=?').get(id) ? this.releaseStatus(id).decision ?? 'pending' : 'not-registered';
+      const alerts: string[] = [];
+      if (!terminal && remainingMs === 0) alerts.push('deadline-exceeded');
+      if (run.status === 'active' && remainingMicros === 0) alerts.push('budget-exhausted');
+      if (run.status === 'active' && run.attempts >= run.limits.maxAttempts) alerts.push('reservation-attempt-limit');
+      if (run.reserved > 0) alerts.push('outstanding-reservations');
+      if (usage.unreportedSettlements > 0) alerts.push('usage-unreported');
+      if (progress?.counts.blocked) alerts.push('tasks-blocked');
+      if (progress?.exhausted.length) alerts.push('task-attempt-limit');
+      if (workspace === false) alerts.push('workspace-changed');
+      if (reviewState === 'failed') alerts.push('review-failed');
+      if (release === 'deny') alerts.push('release-denied');
+      if (run.status === 'blocked') alerts.push('run-blocked');
+      const events = this.db.prepare('SELECT kind,COUNT(*) AS count FROM events WHERE run_id=? GROUP BY kind ORDER BY kind').all(id).map(e => ({ kind: String(e.kind), count: Number(e.count) }));
+      const report = { runId: id, status: run.status, terminal, elapsedMs, remainingMs, budget: { maximumMicros: run.limits.maxCostMicros, spentMicros: run.spent, reservedMicros: run.reserved, remainingMicros }, attempts: { reservationAttempts: run.attempts, limit: run.limits.maxAttempts }, tasks: progress ? { total: progress.total, counts: progress.counts, percentComplete: progress.percentComplete, exhausted: progress.exhausted.length } : null, usage, workspaceUnchanged: workspace, reviewState, releaseDecision: release, alerts, eventCounts: events, executionEnabled: false as const };
+      this.db.exec('COMMIT');
+      return report;
+    } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
   events(id: string) { return this.db.prepare('SELECT seq,kind,payload,time FROM events WHERE run_id=? ORDER BY seq').all(id); }
   close() { this.db.close(); }
 }
